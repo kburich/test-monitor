@@ -1,0 +1,52 @@
+# One-off check of the connect step's error handling on the
+# fix/connect-error-message branch of kburich/dependency-monitor.
+#
+# Dispatch it from the Actions tab with the test/connect-errors branch
+# selected. Because that is not the default branch, the action runs in its
+# dry-run mode: no baseline is committed and no issue is posted. The two bad
+# token jobs fail at the connect step, before scanning, so they spend no
+# entitlement units. The valid-token job is the happy path and runs one real
+# scan. The expected result is two red jobs whose annotations say what went
+# wrong and how to fix it, and one green job.
+
+name: Connect errors (test)
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  expired-token:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: kburich/dependency-monitor@fix/connect-error-message
+        with:
+          # Well-formed but unknown to Spectra Assure: the same "Not
+          # authorized" an expired or revoked token gets.
+          rl-token: rlcmm-expired0000000000000000000000
+
+  empty-token:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: kburich/dependency-monitor@fix/connect-error-message
+        with:
+          # What a missing or unset repository secret looks like.
+          rl-token: ""
+
+  valid-token:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - id: rl
+        uses: kburich/dependency-monitor@fix/connect-error-message
+        with:
+          rl-token: ${{ secrets.RL_TOKEN }}
+          assignees: kburich
+      - name: Echo outputs
+        env:
+          OUTPUTS: ${{ toJSON(steps.rl.outputs) }}
+        run: echo "$OUTPUTS" | jq .
