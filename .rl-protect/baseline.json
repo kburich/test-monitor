@@ -1,10 +1,10 @@
 {
   "schema": 3,
-  "generated": "2026-09-12T10:31:28+0000",
+  "generated": "2026-11-28T23:31:50+0000",
   "manifest": "package-lock.json",
   "scan": {
-    "timestamp": "2026-09-12T10:31:27Z",
-    "catalogue": 6,
+    "timestamp": "2026-11-28T23:31:50Z",
+    "catalogue": 7,
     "profile": "Open Source [baseline]",
     "schema": 1
   },
@@ -55,19 +55,9 @@
       "id": "CVE-2025-13465",
       "status": "fail",
       "count": 1,
-      "title": "Lodash is vulnerable to prototype pollution in the _.unset and _.omit functions, allowing an attacker to delete methods from global prototypes.",
+      "title": "Lodash is vulnerable to prototype pollution via the _.unset and _.omit functions.",
       "severity": "standard",
       "score": 6.900000095367432
-    },
-    {
-      "purl": "pkg:npm/lodash@4.17.11",
-      "category": "vulnerabilities",
-      "id": "CVE-2026-2950",
-      "status": "fail",
-      "count": 1,
-      "title": "Lodash is vulnerable to prototype pollution via array path bypass in _.unset and _.omit functions.",
-      "severity": "standard",
-      "score": 5.300000190734863
     },
     {
       "purl": "pkg:npm/lodash@4.17.11",
@@ -77,7 +67,7 @@
       "count": 1,
       "title": "Lodash is vulnerable to code injection via _.template imports key names, allowing an attacker to inject arbitrary code at template compilation time.",
       "severity": "standard",
-      "score": 9.800000190734863
+      "score": 8.100000381469727
     },
     {
       "purl": "pkg:npm/minimist@1.2.0",
