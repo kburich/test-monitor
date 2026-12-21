@@ -1,0 +1,67 @@
+# One-off check of the urgency sort on the feat/urgency-sort branch of
+# kburich/dependency-monitor: alert table rows ordered most urgent first.
+#
+# Lives on main because GitHub only lets you dispatch workflows that exist
+# on the default branch. It also runs once when this file is pushed, so the
+# check starts without a manual dispatch.
+#
+# A first run shows no tables unless alert-on-first-run is set, so this job
+# uses its own monitor-id (a fresh, nonexistent baseline) and alerts on every
+# finding as new. The baseline commit and issue notification are off, so it
+# cannot touch the real harness's baseline branch or rolling issues. It runs
+# one real scan, which spends entitlement units.
+#
+# The last step reads the rendered job summary, fails if the rows are out of
+# order, and posts the order as an annotation.
+
+name: Urgency sort (test)
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/urgency-sort.yml]
+  workflow_dispatch: {}
+
+jobs:
+  urgency-sort:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - id: rl
+        uses: kburich/dependency-monitor@feat/urgency-sort
+        with:
+          rl-token: ${{ secrets.RL_TOKEN }}
+          monitor-id: urgency-sort-test
+          alert-on-first-run: "true"
+          commit-baseline: "false"
+          notify: none
+      - name: Echo outputs
+        env:
+          OUTPUTS: ${{ toJSON(steps.rl.outputs) }}
+        run: echo "$OUTPUTS" | jq .
+      - name: Check row order
+        shell: python
+        run: |
+          import os, sys
+          path = os.path.join(os.environ["RUNNER_TEMP"],
+                              "dependency-monitor-out", "summary.md")
+          rank = {"fail": 2, "warn": 1}
+          rows = []
+          for line in open(path, encoding="utf-8"):
+              cells = [c.strip() for c in line.strip().strip("|").split("|")]
+              if len(cells) != 6 or not cells[0].startswith("`"):
+                  continue
+              status = cells[3].split()[-1]
+              score = float(cells[4]) if cells[4] not in ("", "—") else -1.0
+              rows.append((status, cells[1], score, cells[2]))
+          lines = [f"{s} {c} {'—' if sc < 0 else sc} {f}" for s, c, sc, f in rows]
+          print("\n".join(lines))
+          order = {"malware": 0, "tampering": 1, "secrets": 2,
+                   "vulnerabilities": 3, "licenses": 4, "hardening": 5}
+          keys = [(-rank.get(s, 0), order.get(c, 9), -sc) for s, c, sc, _ in rows]
+          ok = bool(rows) and keys == sorted(keys)
+          verdict = "in order" if ok else "OUT OF ORDER"
+          level = "notice" if ok else "error"
+          body = "%0A".join(lines)
+          print(f"::{level} title=Urgency sort: {len(rows)} rows {verdict}::{body}")
+          sys.exit(0 if ok else 1)
