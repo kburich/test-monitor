@@ -33,9 +33,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: malware, deps: "ua-parser-js@0.7.29"}
-          - {name: missing-and-malware, deps: "ua-parser-js@0.7.29 dependency-monitor-no-such-package@1.0.0"}
-          - {name: missing-version, deps: "lodash@4.17.11 minimist@99.99.99"}
+          - {name: lockfile, mode: lockfile, deps: "ua-parser-js@0.7.29 dependency-monitor-no-such-package@1.0.0"}
+          - {name: purl, mode: purl, deps: "ua-parser-js@0.7.29 dependency-monitor-no-such-package@1.0.0"}
+          - {name: missing-version, mode: purl, deps: "minimist@1.2.0 minimist@99.99.99"}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,6 +48,7 @@ jobs:
         env:
           RL_TOKEN: ${{ secrets.RL_TOKEN }}
           DEPS: ${{ matrix.deps }}
+          MODE: ${{ matrix.mode }}
         run: |
           python -m pip install --quiet rl-protect
           rl-protect server connect --rl-token="$RL_TOKEN" > /dev/null
@@ -56,15 +57,21 @@ jobs:
           from pathlib import Path
           def note(kind, title, text):
               print(f"::{kind} title={title}::" + str(text).replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
-          deps = dict(d.split("@") for d in os.environ["DEPS"].split())
+          pairs = [d.split("@") for d in os.environ["DEPS"].split()]
+          deps = dict(pairs)
+          # The first is the real hash of the hijacked version; nothing is
+          # ever downloaded, and the missing package has none to give.
+          integrity = {"ua-parser-js": "sha512-6Gurc1n//gjp9eQNXjD9O3M/sMwVtN5S8Lv9bvOYBfKfDNiIIhqiyi01vMBO45u4zkDE420w/e0se7Vs+sIg+g=="}
           Path("side").mkdir()
-          packages = {"": {"name": "side", "version": "1.0.0", "dependencies": deps}}
+          packages = {"": {"name": "side", "version": "1.0.0", "license": "MIT", "dependencies": deps}}
           for n, v in deps.items():
-              packages[f"node_modules/{n}"] = {"version": v, "resolved": f"https://registry.npmjs.org/{n}/-/{n}-{v}.tgz"}
+              packages[f"node_modules/{n}"] = {"version": v, "resolved": f"https://registry.npmjs.org/{n}/-/{n}-{v}.tgz", "integrity": integrity.get(n, "sha512-" + "A" * 86 + "==")}
           Path("side/package-lock.json").write_text(json.dumps(
               {"name": "side", "version": "1.0.0", "lockfileVersion": 3, "requires": True, "packages": packages}, indent=2))
-          p = subprocess.run(["rl-protect", "scan", "side/package-lock.json", "--scan-profile=baseline",
-                              "--check-deps=release,develop,transitive", "--save-report=report.json"],
+          target = ("side/package-lock.json" if os.environ["MODE"] == "lockfile"
+                    else ",".join(f"pkg:npm/{n}@{v}" for n, v in pairs))
+          p = subprocess.run(["rl-protect", "scan", target, "--scan-profile=baseline",
+                              "--check-deps=release", "--save-report=report.json"],
                              capture_output=True, text=True)
           note("notice", "scan exit", p.returncode)
           note("notice", "scan output", (p.stdout + p.stderr)[-3000:])
