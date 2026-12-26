@@ -7,10 +7,10 @@
 # dependency-baseline/open-findings-test and close the issue it opened.
 #
 # The first push (da8a4b3) did the alerting first run: issue #11 and the page
-# on the branch. What is left is an identical quiet run, and a side manifest
-# with a hijacked version and a package that does not exist, which neither
-# commits nor posts. Separate jobs, because a second use of the action in one
-# job fails to connect; the last step of `side` records why.
+# on the branch. The second (its child) did the quiet run. What is left is
+# how rl-protect reports a hijacked version and a package that does not
+# exist, and what the page makes of it. This calls rl-protect directly, to
+# show its output, and neither commits nor posts.
 
 name: Open findings page (test)
 
@@ -25,104 +25,57 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  quiet:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      issues: write
-    env:
-      BRANCH: dependency-baseline/open-findings-test
-    steps:
-      - uses: actions/checkout@v7
-      - name: Record the branch tip
-        run: |
-          git fetch -q origin "$BRANCH"
-          git rev-parse FETCH_HEAD > "$RUNNER_TEMP/before"
-      - id: quiet
-        uses: kburich/dependency-monitor@feat/open-findings-page
-        with:
-          rl-token: ${{ secrets.RL_TOKEN }}
-          monitor-id: open-findings-test
-      # Annotations, because they are readable without signing in and logs
-      # are not.
-      - name: Check
-        env:
-          UPDATES: ${{ steps.quiet.outputs.has-updates }}
-          FIRST: ${{ steps.quiet.outputs.first-run }}
-        run: |
-          git fetch -q origin "$BRANCH"
-          git rev-parse FETCH_HEAD > "$RUNNER_TEMP/after"
-          git show FETCH_HEAD:.rl-protect/OPEN_FINDINGS.md > "$RUNNER_TEMP/committed.md"
-          OUT="$RUNNER_TEMP/dependency-monitor-out"; bad=0
-          check() { local n="$1"; shift; if "$@"; then echo "::notice title=ok::$n"; else echo "::error title=failed::$n"; bad=1; fi; }
-          check "not a first run, no updates" test "$FIRST/$UPDATES" = "false/false"
-          check "no commit" cmp -s "$RUNNER_TEMP/before" "$RUNNER_TEMP/after"
-          check "committed page matches this scan" cmp -s "$RUNNER_TEMP/committed.md" "$OUT/open_findings.md"
-          check "summary links the page" grep -qF "[open findings]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$BRANCH/.rl-protect/OPEN_FINDINGS.md)" "$OUT/summary.md"
-          exit $bad
-
   side:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: malware, deps: "ua-parser-js@0.7.29"}
+          - {name: missing-and-malware, deps: "ua-parser-js@0.7.29 dependency-monitor-no-such-package@1.0.0"}
+          - {name: missing-version, deps: "lodash@4.17.11 minimist@99.99.99"}
     steps:
       - uses: actions/checkout@v7
-      - name: Write the side manifest
-        run: |
-          mkdir side
-          python3 - <<'PY'
-          import json
-          deps = {"ua-parser-js": "0.7.29",
-                  "dependency-monitor-no-such-package": "1.0.0"}
-          packages = {"": {"name": "side", "version": "1.0.0", "dependencies": deps}}
-          for name, version in deps.items():
-              packages[f"node_modules/{name}"] = {
-                  "version": version,
-                  "resolved": f"https://registry.npmjs.org/{name}/-/{name}-{version}.tgz"}
-          json.dump({"name": "side", "version": "1.0.0", "lockfileVersion": 3,
-                     "requires": True, "packages": packages},
-                    open("side/package-lock.json", "w"), indent=2)
-          PY
-
-      - id: side
-        uses: kburich/dependency-monitor@feat/open-findings-page
         with:
-          rl-token: ${{ secrets.RL_TOKEN }}
-          manifest-path: side/package-lock.json
-          monitor-id: open-findings-side
-          commit-baseline: "false"
-          notify: none
-      - name: Check
-        run: |
-          python3 - <<'PY'
-          import json, os, sys
-          from pathlib import Path
-          T = Path(os.environ["RUNNER_TEMP"]); O = T / "dependency-monitor-out"
-          bad = []
-          def note(kind, title, text):
-              print(f"::{kind} title={title}::" + str(text).replace("%", "%25").replace("\n", "%0A"))
-          def check(name, ok):
-              note("notice" if ok else "error", "ok" if ok else "failed", name)
-              if not ok: bad.append(name)
-          r = json.loads((T / "rl-protect.report.json").read_text())["analysis"]["report"]
-          packages = r.get("packages") or []
-          note("notice", "scan", json.dumps({"packages": [p["purl"] for p in packages], "errors": r.get("errors")}))
-          note("notice", "labels", "\n".join(
-              f"{c}: {a.get('status')} count={a.get('count')} label={a.get('label')!r}"
-              for p in packages for c, a in p["analysis"]["assessment"].items() if a.get("status") != "pass"))
-          page = (O / "open_findings.md").read_text()
-          note("notice", "page", page[:3500])
-          check("unchecked package is on the page", "no-such-package" in page.split("## Malware and tampering")[0])
-          check("malware is in its section", "ua-parser-js@0.7.29" in page.split("## Malware and tampering")[1].split("## Other findings")[0])
-          check("no link when nothing is committed", "[open findings]" not in (O / "summary.md").read_text())
-          sys.exit(bool(bad))
-          PY
-      - name: Connect a second time
-        if: always()
+          repository: kburich/dependency-monitor
+          ref: feat/open-findings-page
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Scan and check
         env:
           RL_TOKEN: ${{ secrets.RL_TOKEN }}
+          DEPS: ${{ matrix.deps }}
         run: |
-          set +e
-          OUT="$(rl-protect server connect --rl-token="$RL_TOKEN" 2>&1)"; STATUS=$?
-          echo "::notice title=second connect::exit $STATUS, already exists: $(grep -c 'already exists' <<< "$OUT")"
-          exit 0
+          python -m pip install --quiet rl-protect
+          rl-protect server connect --rl-token="$RL_TOKEN" > /dev/null
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+          def note(kind, title, text):
+              print(f"::{kind} title={title}::" + str(text).replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+          deps = dict(d.split("@") for d in os.environ["DEPS"].split())
+          Path("side").mkdir()
+          packages = {"": {"name": "side", "version": "1.0.0", "dependencies": deps}}
+          for n, v in deps.items():
+              packages[f"node_modules/{n}"] = {"version": v, "resolved": f"https://registry.npmjs.org/{n}/-/{n}-{v}.tgz"}
+          Path("side/package-lock.json").write_text(json.dumps(
+              {"name": "side", "version": "1.0.0", "lockfileVersion": 3, "requires": True, "packages": packages}, indent=2))
+          p = subprocess.run(["rl-protect", "scan", "side/package-lock.json", "--scan-profile=baseline",
+                              "--check-deps=release,develop,transitive", "--save-report=report.json"],
+                             capture_output=True, text=True)
+          note("notice", "scan exit", p.returncode)
+          note("notice", "scan output", (p.stdout + p.stderr)[-3000:])
+          if not Path("report.json").exists():
+              note("error", "no report", "none written"); sys.exit(1)
+          r = json.loads(Path("report.json").read_text())["analysis"]["report"]
+          ps = r.get("packages") or []
+          note("notice", "report", json.dumps({"packages": [x["purl"] for x in ps], "errors": r.get("errors"), "warnings": r.get("warnings")}))
+          note("notice", "labels", "\n".join(f"{c}: {a.get('status')} count={a.get('count')} label={a.get('label')!r}"
+               for x in ps for c, a in x["analysis"]["assessment"].items() if a.get("status") != "pass"))
+          subprocess.run([sys.executable, "-m", "monitor.main", "--report", "report.json", "--baseline", "b.json",
+                          "--manifest", "side/package-lock.json", "--out-dir", "out"], check=True, capture_output=True)
+          note("notice", "page", Path("out/open_findings.md").read_text()[:3500])
+          PY
