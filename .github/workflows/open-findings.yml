@@ -1,0 +1,144 @@
+# One-off check of the open-findings page on the feat/open-findings-page
+# branch of kburich/dependency-monitor. Delete it once that branch merges.
+#
+# Unlike the earlier one-off checks this one commits and posts for real: the
+# page and the link to it are what is being tested. A throwaway monitor id
+# keeps it off the real baseline branch and rolling issues. Afterwards delete
+# dependency-baseline/open-findings-test and close the issue it opened.
+#
+# Three scans: a first run that alerts, an identical quiet run, and a side
+# manifest with a hijacked version and a package that does not exist. The
+# last one neither commits nor posts.
+
+name: Open findings page (test)
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/open-findings.yml]
+  workflow_dispatch: {}
+
+concurrency:
+  group: open-findings-test
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    env:
+      BRANCH: dependency-baseline/open-findings-test
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: first
+        uses: kburich/dependency-monitor@feat/open-findings-page
+        with:
+          rl-token: ${{ secrets.RL_TOKEN }}
+          monitor-id: open-findings-test
+          alert-on-first-run: "true"
+
+      - name: Record the first run
+        run: |
+          cp -r "$RUNNER_TEMP/dependency-monitor-out" "$RUNNER_TEMP/first"
+          cp "$RUNNER_TEMP/rl-protect.report.json" "$RUNNER_TEMP/first/report.json"
+          git fetch -q origin "$BRANCH"
+          git rev-parse FETCH_HEAD > "$RUNNER_TEMP/first/tip"
+          git show FETCH_HEAD:.rl-protect/OPEN_FINDINGS.md > "$RUNNER_TEMP/first/committed.md"
+
+      - id: quiet
+        uses: kburich/dependency-monitor@feat/open-findings-page
+        with:
+          rl-token: ${{ secrets.RL_TOKEN }}
+          monitor-id: open-findings-test
+
+      - name: Record the quiet run
+        run: |
+          cp -r "$RUNNER_TEMP/dependency-monitor-out" "$RUNNER_TEMP/quiet"
+          git fetch -q origin "$BRANCH"
+          git rev-parse FETCH_HEAD > "$RUNNER_TEMP/quiet/tip"
+          mkdir side
+          python3 - <<'PY'
+          import json
+          deps = {"ua-parser-js": "0.7.29",
+                  "dependency-monitor-no-such-package": "1.0.0"}
+          packages = {"": {"name": "side", "version": "1.0.0", "dependencies": deps}}
+          for name, version in deps.items():
+              packages[f"node_modules/{name}"] = {
+                  "version": version,
+                  "resolved": f"https://registry.npmjs.org/{name}/-/{name}-{version}.tgz"}
+          json.dump({"name": "side", "version": "1.0.0", "lockfileVersion": 3,
+                     "requires": True, "packages": packages},
+                    open("side/package-lock.json", "w"), indent=2)
+          PY
+
+      - id: side
+        continue-on-error: true
+        uses: kburich/dependency-monitor@feat/open-findings-page
+        with:
+          rl-token: ${{ secrets.RL_TOKEN }}
+          manifest-path: side/package-lock.json
+          monitor-id: open-findings-side
+          commit-baseline: "false"
+          notify: none
+
+      # Annotations, because they are readable without signing in and logs
+      # are not.
+      - name: Check
+        if: always()
+        env:
+          QUIET_UPDATES: ${{ steps.quiet.outputs.has-updates }}
+          SIDE_OUTCOME: ${{ steps.side.outcome }}
+          RUN_ATTEMPT_FIRST: ${{ steps.first.outputs.first-run }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          T = Path(os.environ["RUNNER_TEMP"])
+          failed = []
+          def note(kind, title, text):
+              text = str(text).replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::{kind} title={title}::{text}")
+          def check(name, ok):
+              if not ok: failed.append(name)
+          link = (f"[open findings](https://github.com/{os.environ['GITHUB_REPOSITORY']}"
+                  f"/blob/{os.environ['BRANCH']}/.rl-protect/OPEN_FINDINGS.md)")
+          first, quiet = T / "first", T / "quiet"
+          page = (first / "committed.md").read_text()
+          check("committed page is the rendered page", page == (first / "open_findings.md").read_text())
+          check("first summary links the page", link in (first / "summary.md").read_text())
+          check("issue post links the page", link in (first / "issue_standard_comment.md").read_text().splitlines()[0])
+          check("quiet run has no updates", os.environ["QUIET_UPDATES"] == "false")
+          check("quiet run made no commit", (first / "tip").read_text() == (quiet / "tip").read_text())
+          check("quiet summary links the page", link in (quiet / "summary.md").read_text())
+          note("notice", "first-run", os.environ["RUN_ATTEMPT_FIRST"])
+
+          def body(path): return json.loads(path.read_text())["analysis"]["report"]
+          def labels(report):
+              return sorted({f"{c}: {a.get('status')} count={a.get('count')} label={a.get('label')!r}"
+                             for p in report.get("packages") or []
+                             for c, a in p["analysis"]["assessment"].items()
+                             if a.get("status") != "pass"})
+          r = body(first / "report.json")
+          note("notice", "main scan", json.dumps({"packages": len(r.get("packages") or []), "errors": r.get("errors")}))
+          note("notice", "main labels", "\n".join(labels(r)))
+
+          note("notice", "side outcome", os.environ["SIDE_OUTCOME"])
+          if os.environ["SIDE_OUTCOME"] == "success":
+              r = body(T / "rl-protect.report.json")
+              note("notice", "side scan", json.dumps({"packages": [p["purl"] for p in r.get("packages") or []], "errors": r.get("errors")}))
+              note("notice", "side labels", "\n".join(labels(r)))
+              side = (T / "dependency-monitor-out" / "open_findings.md").read_text()
+              note("notice", "side page", side[:3500])
+              check("unchecked package is on the page", "## Not checked" in side and "no-such-package" in side)
+              critical = side.split("## Malware and tampering")[1].split("## Other findings")[0]
+              check("malware is in its section", "ua-parser-js@0.7.29" in critical)
+              check("no link when nothing is committed", "[open findings]" not in (T / "dependency-monitor-out" / "summary.md").read_text())
+          else:
+              check("side scan ran", False)
+          for name in failed: note("error", "failed", name)
+          if not failed: note("notice", "result", "all checks passed")
+          sys.exit(bool(failed))
+          PY
