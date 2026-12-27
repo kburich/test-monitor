@@ -9,7 +9,9 @@
 # one updates the page: the lockfile is replaced in the workspace only, with
 # one that groups (esbuild's platform packages share their CVEs), carries
 # malware, names a package that does not exist, and drops moment and
-# node-fetch. Nothing in it is ever installed.
+# node-fetch. Nothing in it is ever installed. The page was updated by
+# 213fe16; this repeat must leave it alone, and shows what the report says
+# about the two macOS packages, which have no findings.
 
 name: Open findings page (test)
 
@@ -89,25 +91,27 @@ jobs:
           page = (T / "page.md").read_text()
           findings = json.loads((T / "baseline.json").read_text())["findings"]
           rows = [l for l in page.splitlines() if l.startswith("| `pkg:")]
-          check("exactly one commit", (T / "commits").read_text().strip() == "1")
+          check("no commit", (T / "commits").read_text().strip() == "0")
           check("committed page is this scan's page", page == (O / "open_findings.md").read_text())
           check("every baseline finding is in a row with its package",
                 all(any(f"`{f['purl']}`" in r and f"| {f['id']} |" in r for r in rows) for f in findings))
           check("no package is hidden", "more<" not in page and "more |" not in page and "not shown" not in page)
-          grouped = [r for r in rows if r.count("%40esbuild/") == 8]
-          check("a CVE shared by 8 packages is one row", bool(grouped))
+          grouped = [r for r in rows if r.count("%40esbuild/") == 6]
+          check("a CVE shared by 6 packages is one row", bool(grouped))
           check("resolved packages are gone", "moment@" not in page and "node-fetch@" not in page)
           top, rest = page.split("## Malware and tampering")
           malware, other = rest.split("## Other findings")
           check("missing package is under Not checked", "no-such-package" in top)
           check("malware and tampering in their section", "| malware |" in malware and "| tampering |" in malware)
           check("neither in the other section", "| malware |" not in other and "| tampering |" not in other)
-          link = f"[open findings](https://github.com/{os.environ['GITHUB_REPOSITORY']}/blob/{os.environ['BRANCH']}/.rl-protect/OPEN_FINDINGS.md)"
-          for name in ("critical", "standard"):
-              check(f"{name} post links the page", link in (O / f"issue_{name}_comment.md").read_text().splitlines()[0])
+          check("nothing to post", json.loads(os.environ["OUTPUTS"])["has-updates"] == "false")
+          r = json.loads((T / "rl-protect.report.json").read_text())["analysis"]["report"]
+          listed = {p["purl"]: {c: a.get("status") for c, a in p["analysis"]["assessment"].items()} for p in r["packages"]}
+          note("notice", "macOS packages", json.dumps({"listed": {k: v for k, v in listed.items() if "darwin" in k},
+               "packages": len(listed), "errors": r.get("errors")}))
           note("error" if bad else "notice", "checks", "\n".join(results))
           out = json.loads(os.environ["OUTPUTS"])
-          note("notice", "numbers", json.dumps({"findings": len(findings), "rows": len(rows), "rows covering all 8 esbuild": len(grouped),
+          note("notice", "numbers", json.dumps({"findings": len(findings), "rows": len(rows), "rows covering 6 esbuild": len(grouped),
                **{k: v for k, v in out.items() if k.endswith("count") or k.startswith("has")}}))
           sys.exit(bool(bad))
           PY
