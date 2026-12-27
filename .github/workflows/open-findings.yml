@@ -1,16 +1,15 @@
 # One-off check of the open-findings page on the feat/open-findings-page
 # branch of kburich/dependency-monitor. Delete it once that branch merges.
 #
-# Unlike the earlier one-off checks this one commits and posts for real: the
-# page and the link to it are what is being tested. A throwaway monitor id
-# keeps it off the real baseline branch and rolling issues. Afterwards delete
-# dependency-baseline/open-findings-test and close the issue it opened.
+# Commits and posts for real, under a throwaway monitor id that keeps it off
+# the real baseline branch and rolling issues. Afterwards delete
+# dependency-baseline/open-findings-test and close the issues it opened.
 #
-# The first push (da8a4b3) did the alerting first run: issue #11 and the page
-# on the branch. The second (its child) did the quiet run. What is left is
-# how rl-protect reports a hijacked version and a package that does not
-# exist, and what the page makes of it. This calls rl-protect directly, to
-# show its output, and neither commits nor posts.
+# Earlier pushes did the first run (da8a4b3, issue #11) and a quiet run. This
+# one updates the page: the lockfile is replaced in the workspace only, with
+# one that groups (esbuild's platform packages share their CVEs), carries
+# malware, names a package that does not exist, and drops moment and
+# node-fetch. Nothing in it is ever installed.
 
 name: Open findings page (test)
 
@@ -25,64 +24,90 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  side:
+  update:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {name: lockfile, mode: lockfile, deps: "ua-parser-js@0.7.29 dependency-monitor-no-such-package@1.0.0"}
-          - {name: purl, mode: purl, deps: "ua-parser-js@0.7.29 dependency-monitor-no-such-package@1.0.0"}
-          - {name: missing-version, mode: purl, deps: "minimist@1.2.0 minimist@99.99.99"}
+      contents: write
+      issues: write
+    env:
+      BRANCH: dependency-baseline/open-findings-test
     steps:
       - uses: actions/checkout@v7
-        with:
-          repository: kburich/dependency-monitor
-          ref: feat/open-findings-page
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Scan and check
-        env:
-          RL_TOKEN: ${{ secrets.RL_TOKEN }}
-          DEPS: ${{ matrix.deps }}
-          MODE: ${{ matrix.mode }}
+
+      - name: Swap in the complex lockfile
         run: |
-          python -m pip install --quiet rl-protect
-          rl-protect server connect --rl-token="$RL_TOKEN" > /dev/null
+          git fetch -q origin "$BRANCH"
+          git rev-parse FETCH_HEAD > "$RUNNER_TEMP/before"
           python3 - <<'PY'
-          import json, os, subprocess, sys
+          import json
+          deps = {"lodash": "4.17.11", "minimist": "1.2.0",
+                  "ua-parser-js": "0.7.29",
+                  "dependency-monitor-no-such-package": "1.0.0"}
+          for platform in ("linux-x64", "linux-arm64", "linux-ia32", "darwin-x64",
+                           "darwin-arm64", "win32-x64", "win32-arm64", "freebsd-x64"):
+              deps[f"@esbuild/{platform}"] = "0.21.5"
+          packages = {"": {"name": "test-monitor-fixture", "version": "0.0.0",
+                           "license": "MIT", "dependencies": deps}}
+          for name, version in deps.items():
+              packages[f"node_modules/{name}"] = {
+                  "version": version,
+                  "resolved": f"https://registry.npmjs.org/{name}/-/{name.split('/')[-1]}-{version}.tgz",
+                  # Placeholder: rl-protect ignores entries without one.
+                  "integrity": "sha512-" + "A" * 86 + "=="}
+          json.dump({"name": "test-monitor-fixture", "version": "0.0.0",
+                     "lockfileVersion": 3, "requires": True, "packages": packages},
+                    open("package-lock.json", "w"), indent=2)
+          PY
+
+      - id: rl
+        uses: kburich/dependency-monitor@feat/open-findings-page
+        with:
+          rl-token: ${{ secrets.RL_TOKEN }}
+          monitor-id: open-findings-test
+
+      # Annotations, because they are readable without signing in and logs
+      # are not.
+      - name: Check
+        env:
+          OUTPUTS: ${{ toJSON(steps.rl.outputs) }}
+        run: |
+          git fetch -q --depth=5 origin "$BRANCH"
+          git show FETCH_HEAD:.rl-protect/OPEN_FINDINGS.md > "$RUNNER_TEMP/page.md"
+          git show FETCH_HEAD:.rl-protect/baseline.json > "$RUNNER_TEMP/baseline.json"
+          git rev-list --count "$(cat "$RUNNER_TEMP/before")..FETCH_HEAD" > "$RUNNER_TEMP/commits"
+          python3 - <<'PY'
+          import json, os, sys
           from pathlib import Path
+          T = Path(os.environ["RUNNER_TEMP"]); O = T / "dependency-monitor-out"
+          bad = []
           def note(kind, title, text):
-              print(f"::{kind} title={title}::" + str(text).replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
-          pairs = [d.split("@") for d in os.environ["DEPS"].split()]
-          deps = dict(pairs)
-          # The first is the real hash of the hijacked version; nothing is
-          # ever downloaded, and the missing package has none to give.
-          integrity = {"ua-parser-js": "sha512-6Gurc1n//gjp9eQNXjD9O3M/sMwVtN5S8Lv9bvOYBfKfDNiIIhqiyi01vMBO45u4zkDE420w/e0se7Vs+sIg+g=="}
-          Path("side").mkdir()
-          packages = {"": {"name": "side", "version": "1.0.0", "license": "MIT", "dependencies": deps}}
-          for n, v in deps.items():
-              packages[f"node_modules/{n}"] = {"version": v, "resolved": f"https://registry.npmjs.org/{n}/-/{n}-{v}.tgz", "integrity": integrity.get(n, "sha512-" + "A" * 86 + "==")}
-          Path("side/package-lock.json").write_text(json.dumps(
-              {"name": "side", "version": "1.0.0", "lockfileVersion": 3, "requires": True, "packages": packages}, indent=2))
-          target = ("side/package-lock.json" if os.environ["MODE"] == "lockfile"
-                    else ",".join(f"pkg:npm/{n}@{v}" for n, v in pairs))
-          p = subprocess.run(["rl-protect", "scan", target, "--scan-profile=baseline",
-                              "--check-deps=release", "--save-report=report.json"],
-                             capture_output=True, text=True)
-          note("notice", "scan exit", p.returncode)
-          note("notice", "scan output", (p.stdout + p.stderr)[-3000:])
-          if not Path("report.json").exists():
-              note("error", "no report", "none written"); sys.exit(1)
-          r = json.loads(Path("report.json").read_text())["analysis"]["report"]
-          ps = r.get("packages") or []
-          note("notice", "report", json.dumps({"packages": [x["purl"] for x in ps], "errors": r.get("errors"), "warnings": r.get("warnings")}))
-          note("notice", "labels", "\n".join(f"{c}: {a.get('status')} count={a.get('count')} label={a.get('label')!r}"
-               for x in ps for c, a in x["analysis"]["assessment"].items() if a.get("status") != "pass"))
-          subprocess.run([sys.executable, "-m", "monitor.main", "--report", "report.json", "--baseline", "b.json",
-                          "--manifest", "side/package-lock.json", "--out-dir", "out"], check=True, capture_output=True)
-          note("notice", "page", Path("out/open_findings.md").read_text()[:3500])
+              print(f"::{kind} title={title}::" + str(text).replace("%", "%25").replace("\n", "%0A"))
+          results = []
+          def check(name, ok):
+              results.append(("ok   " if ok else "FAIL ") + name)
+              if not ok: bad.append(name)
+          page = (T / "page.md").read_text()
+          findings = json.loads((T / "baseline.json").read_text())["findings"]
+          rows = [l for l in page.splitlines() if l.startswith("| `pkg:")]
+          check("exactly one commit", (T / "commits").read_text().strip() == "1")
+          check("committed page is this scan's page", page == (O / "open_findings.md").read_text())
+          check("every baseline finding is in a row with its package",
+                all(any(f"`{f['purl']}`" in r and f"| {f['id']} |" in r for r in rows) for f in findings))
+          check("no package is hidden", "more<" not in page and "more |" not in page and "not shown" not in page)
+          grouped = [r for r in rows if r.count("%40esbuild/") == 8]
+          check("a CVE shared by 8 packages is one row", bool(grouped))
+          check("resolved packages are gone", "moment@" not in page and "node-fetch@" not in page)
+          top, rest = page.split("## Malware and tampering")
+          malware, other = rest.split("## Other findings")
+          check("missing package is under Not checked", "no-such-package" in top)
+          check("malware and tampering in their section", "| malware |" in malware and "| tampering |" in malware)
+          check("neither in the other section", "| malware |" not in other and "| tampering |" not in other)
+          link = f"[open findings](https://github.com/{os.environ['GITHUB_REPOSITORY']}/blob/{os.environ['BRANCH']}/.rl-protect/OPEN_FINDINGS.md)"
+          for name in ("critical", "standard"):
+              check(f"{name} post links the page", link in (O / f"issue_{name}_comment.md").read_text().splitlines()[0])
+          note("error" if bad else "notice", "checks", "\n".join(results))
+          out = json.loads(os.environ["OUTPUTS"])
+          note("notice", "numbers", json.dumps({"findings": len(findings), "rows": len(rows), "rows covering all 8 esbuild": len(grouped),
+               **{k: v for k, v in out.items() if k.endswith("count") or k.startswith("has")}}))
+          sys.exit(bool(bad))
           PY
